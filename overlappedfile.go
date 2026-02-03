@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -9,44 +10,62 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var getOverlappedResultFunc = windows.MustLoadDLL("kernel32.dll").MustFindProc("GetOverlappedResult")
+var (
+	getOverlappedResultFunc = windows.MustLoadDLL("kernel32.dll").MustFindProc("GetOverlappedResult")
+	ErrFileClosed           = errors.New("file already closed")
+)
 
 type overlappedFile struct {
-	h windows.Handle
-	m sync.Mutex
-	e []windows.Handle
+	h      windows.Handle
+	m      sync.Mutex
+	e      []windows.Handle
+	closed bool
 }
 
-func (f *overlappedFile) getEvent() windows.Handle {
+func (f *overlappedFile) getEvent() (windows.Handle, error) {
 	f.m.Lock()
+	defer f.m.Unlock()
+
+	if f.closed {
+		return 0, ErrFileClosed
+	}
+
 	if len(f.e) == 0 {
-		f.m.Unlock()
 		e, err := windows.CreateEvent(nil, 0, 0, nil)
 		if err != nil {
-			panic(err)
+			return 0, err
 		}
-		return e
+		return e, nil
 	}
 	e := f.e[len(f.e)-1]
 	f.e = f.e[:len(f.e)-1]
-	f.m.Unlock()
-	return e
+	return e, nil
 }
 
 func (f *overlappedFile) putEvent(e windows.Handle) {
+	if e == 0 {
+		return
+	}
 	windows.ResetEvent(e)
 	f.m.Lock()
-	f.e = append(f.e, e)
-	f.m.Unlock()
+	defer f.m.Unlock()
+	if !f.closed {
+		f.e = append(f.e, e)
+	} else {
+		windows.Close(e)
+	}
 }
 
 func (f *overlappedFile) asyncIo(fn func(h windows.Handle, n *uint32, o *windows.Overlapped) error) (uint32, error) {
 	o := &windows.Overlapped{}
-	e := f.getEvent()
+	e, err := f.getEvent()
+	if err != nil {
+		return 0, err
+	}
 	defer f.putEvent(e)
 	o.HEvent = e
 	var n uint32
-	err := fn(f.h, &n, o)
+	err = fn(f.h, &n, o)
 	if err == windows.ERROR_IO_PENDING {
 		r, _, err := getOverlappedResultFunc.Call(uintptr(f.h), uintptr(unsafe.Pointer(o)), uintptr(unsafe.Pointer(&n)), 1)
 		if r == 0 {
@@ -77,19 +96,29 @@ func (f *overlappedFile) Write(b []byte) (int, error) {
 }
 
 func (f *overlappedFile) Close() error {
-	err := windows.Close(f.h)
-	if err != nil {
-		panic(err)
+	f.m.Lock()
+	defer f.m.Unlock()
+
+	if f.closed {
+		return nil
 	}
-	f.h = 0
+	f.closed = true
+
+	var firstErr error
+	if f.h != 0 {
+		if err := windows.Close(f.h); err != nil {
+			firstErr = err
+		}
+		f.h = 0
+	}
+
 	for _, h := range f.e {
-		err := windows.Close(h)
-		if err != nil {
-			panic(err)
+		if err := windows.Close(h); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	f.e = nil
-	return nil
+	return firstErr
 }
 
 func newOverlappedFile(h windows.Handle) *overlappedFile {

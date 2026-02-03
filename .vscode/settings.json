@@ -1,0 +1,14 @@
+{
+  "gopls.env": {
+    "GOOS": "windows",
+    "GOARCH": "amd64"
+  },
+  "go.toolsEnvVars": {
+    "GOOS": "windows",
+    "GOARCH": "amd64"
+  },
+  "go.testEnvVars": {
+    "GOOS": "windows",
+    "GOARCH": "amd64"
+  }
+}

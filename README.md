@@ -252,3 +252,5 @@ if ! pgrep -f "npiperelay.exe -ei -s //./pipe/openssh-ssh-agent" > /dev/null; th
         >/dev/null 2>&1 &
 fi
 ```
+
+__⚠️ NOTE:__ Additionally, `socat` needs to be installed!

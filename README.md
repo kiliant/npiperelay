@@ -222,3 +222,25 @@ target remote /home/<myuser>/foo-pty
 ## Custom usage
 
 Take a look at the scripts for sample usage, or run `npiperelay.exe` without any parameters for parameter documentation.
+
+## Configure WSL
+
+To configure WSL, install the latest `npiperelay.exe` from releases to __/usr/local/bin/__ and add the following to your .bashrc etc.:
+
+```bash
+# Check if npiperelay is already running
+if ! pgrep -f "npiperelay.exe -ei -s //./pipe/openssh-ssh-agent" > /dev/null; then
+    # Remove stale socket if present
+    if [[ -S "$SSH_AUTH_SOCK" ]]; then
+        rm -f "$SSH_AUTH_SOCK"
+    fi
+
+    echo "Starting SSH agent relay..."
+
+    # Start socat + npiperelay in a new session
+    setsid socat \
+        UNIX-LISTEN:"$SSH_AUTH_SOCK",fork \
+        EXEC:"npiperelay.exe -ei -s //./pipe/openssh-ssh-agent",nofork \
+        >/dev/null 2>&1 &
+fi
+```

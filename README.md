@@ -228,6 +228,14 @@ Take a look at the scripts for sample usage, or run `npiperelay.exe` without any
 To configure WSL, install the latest `npiperelay.exe` from releases to __/usr/local/bin/__ and add the following to your .bashrc etc.:
 
 ```bash
+# --- SSH agent forwarding via npiperelay (WSL / Windows) ---
+
+SSH_AUTH_SOCK="$HOME/.ssh/agent.sock"
+export SSH_AUTH_SOCK
+
+# Ensure ~/.ssh exists
+mkdir -p "$HOME/.ssh"
+
 # Check if npiperelay is already running
 if ! pgrep -f "npiperelay.exe -ei -s //./pipe/openssh-ssh-agent" > /dev/null; then
     # Remove stale socket if present

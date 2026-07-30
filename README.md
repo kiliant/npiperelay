@@ -1,257 +1,291 @@
 # npiperelay
 
-npiperelay is a tool that allows you to access a Windows named pipe in a way
-that is more compatible with a variety of command-line tools. With it, you can
-use Windows named pipes from the Windows Subsystem for Linux (WSL).
+`npiperelay` connects standard input and output to a local Windows named pipe.
+It is primarily useful from the Windows Subsystem for Linux (WSL), where tools
+such as `socat` can expose a Windows pipe as a Unix socket or pseudo-terminal.
 
-For example, you can:
-
-* Connect to Docker for Windows from the Linux Docker client in WSL
-* Connect to MySQL Server running as a Windows service
-* Connect interactively to a Hyper-V Linux VM's serial console
-* Use gdb to connect to debug the kernel of a Hyper-V Linux VM
-
-Let me know on Twitter ([@gigastarks](https://twitter.com/gigastarks)) if you come up with more interesting uses.
-
-# Installation
-
-Download a Windows binary from the [GitHub releases](https://github.com/jstarks/npiperelay/releases), or build it from source. The executable must live on a Windows-mounted filesystem so that Windows can run it from WSL.
-
-Basic steps:
-
-1. Download a release, or install Go and build the Windows binary.
-2. Put `npiperelay.exe` on a Windows-mounted filesystem and add it to your path.
-3. Install socat.
-
-## Installing Go
-
-To build the binary, you will need Go 1.24 or newer. You can use a Windows build of Go or, as outlined here, a Linux build that cross-compiles the Windows binary directly from WSL.
-
-## Building npiperelay.exe
-
-Clone the repository and cross-compile it from WSL:
-
-```bash
-$ git clone https://github.com/jstarks/npiperelay.git
-$ cd npiperelay
-$ GOOS=windows GOARCH=amd64 go build -o /mnt/c/Users/<myuser>/go/bin/npiperelay.exe .
+```text
+Linux client <-> Unix socket or PTY <-> socat <-> npiperelay.exe
+                                                    <-> Windows named pipe
+                                                    <-> Windows service
 ```
 
-In this example, we have put the binary in `/mnt/c/Users/<myuser>/go/bin`. We then need to make sure that this directory is available in the WSL path. This can be achieved either by adding C:\Users\<myuser>\go\bin to the Win32 path and restarting WSL, or by just adding the path directly in WSL via the command line or in our `.bash_profile` or `.bashrc`.
+Typical uses include:
 
-Or you can just symlink it into something that's already in your path:
+- forwarding the Windows OpenSSH agent into WSL;
+- exposing a Windows service's named pipe as a Unix socket;
+- connecting to a Hyper-V virtual machine's serial console; and
+- attaching a debugger to a Hyper-V guest through a virtual COM port.
+
+`npiperelay` is a Windows executable. It connects only to local pipe paths in
+the `\\.\pipe\<name>` namespace; it does not create named pipes or listen on
+TCP or Unix sockets itself.
+
+## Requirements
+
+- Windows with permission to open the target named pipe.
+- WSL interoperability if the executable is launched from WSL.
+- [`socat`](http://www.dest-unreach.org/socat/) for the Unix socket and PTY
+  examples. On Debian and Ubuntu, install it with `sudo apt install socat`.
+- Go 1.24 or newer only when building from source.
+
+## Installation
+
+Download an archive from [GitHub Releases](https://github.com/kiliant/npiperelay/releases)
+or build the executable from source.
+
+Keep `npiperelay.exe` on a Windows-mounted filesystem, such as `/mnt/c`, when
+using it from WSL. This gives the Windows process a regular Windows path and
+avoids filesystem-interoperability surprises.
+
+### Build from WSL
+
+The Go toolchain can cross-compile the executable directly:
 
 ```bash
-$ sudo ln -s /mnt/c/Users/<myuser>/go/bin/npiperelay.exe /usr/local/bin/npiperelay.exe
+git clone https://github.com/kiliant/npiperelay.git
+cd npiperelay
+GOOS=windows GOARCH=amd64 go build -o /mnt/c/Users/<windows-user>/bin/npiperelay.exe .
 ```
 
-You may be tempted to just put the real binary directly into `/usr/local/bin`, but this will not work because Windows currently cannot run binaries that exist in the Linux namespace -- they have to reside somewhere under the Windows portion of the file system.
+Use `GOARCH=386` or `GOARCH=arm64` for the other supported release
+architectures.
 
-## Installing socat
-
-For all of the examples below, you will need the excellent `socat` tool. Your WSL distribution should
-have it available; install it by running
+Add the Windows directory to `PATH`, or link the executable from a directory
+already in the WSL path:
 
 ```bash
-$ sudo apt install socat
+sudo ln -s /mnt/c/Users/<windows-user>/bin/npiperelay.exe /usr/local/bin/npiperelay.exe
 ```
 
-or the equivalent.
+The `.exe` suffix is required when invoking a Windows executable from WSL; see
+Microsoft's [WSL interoperability documentation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop)
+for details.
 
-# Usage
+### Build from Windows
 
-The examples below assume you have copied the contents of the repository's `scripts` directory into your PATH somewhere. These scripts are just examples and can be modified to suit your needs.
+From PowerShell or Command Prompt with Go installed:
 
-## Connecting to Docker from WSL
-
-This assumes you already have the Docker daemon running in Windows, e.g. because you have installed Docker for Windows. You may already have the ability to connect to this daemon from WSL via TCP, but this has security problems because any user on your machine will be able to connect. With these steps, you'll be able to limit access to privileged users.
-
-Basic steps:
-
-1. Start the Docker relay.
-2. Use the `docker` CLI as usual.
-
-### Starting the Docker relay
-
-For this to work, you will need to be running in an elevated WSL session, or you will need to configure Docker to allow your Windows user access without elevating.
-
-You also need to be running as root within WSL, or launch the command under sudo. This is necessary because the relay will create a file /var/run/docker.sock.
-
-```bash
-$ sudo docker-relay &
+```powershell
+go build -o npiperelay.exe .
 ```
 
-### Using the docker CLI with the relay
+## Command-line usage
 
-At this point, ordinary `docker` commands should run fine as root. Try
-
-```bash
-$ sudo docker info
+```text
+npiperelay.exe [options] PIPE
 ```
 
-If this succeeds, then you are connected. Now try some other Docker commands:
+`PIPE` may use forward slashes, which are easier to quote in a shell, or the
+native Windows spelling:
 
-```bash
-$ sudo docker run -it --rm microsoft/nanoserver cmd /c "Back in Windows again..."
+```text
+//./pipe/openssh-ssh-agent
+\\.\pipe\openssh-ssh-agent
 ```
 
-#### Running without root
+Remote named pipes are not supported.
 
-The `docker-relay` script configured the Docker pipe to allow access by the
-`docker` group. To run as an ordinary user, add your WSL user to the docker
-group. In Ubuntu:
+| Option | Behavior |
+| --- | --- |
+| `-p` | Wait until a missing or busy pipe becomes available. |
+| `-s` | Send a zero-length message after standard input reaches EOF. Some message-mode pipe protocols use this as an end-of-input marker. |
+| `-ep` | Exit when pipe output reaches EOF instead of waiting for more standard input. |
+| `-ei` | Exit when standard input reaches EOF instead of waiting for more pipe output. |
+| `-v` | Log connection and relay lifecycle events to standard error. |
+
+Without `-ep` or `-ei`, the relay preserves both directions independently and
+waits until both have finished or the pipe closes. Press Ctrl-C to cancel a
+foreground relay. Use `-v` first when diagnosing a connection problem.
+
+## Example scripts
+
+The [`scripts`](scripts) directory contains small `socat` wrappers. Install
+them somewhere in the WSL path if you want to use the commands shown below:
 
 ```bash
-$ sudo adduser <my_user> docker
+sudo install -m 0755 scripts/* /usr/local/bin/
 ```
 
-Then open a new WSL window to reset your group membership.
+| Script | Purpose |
+| --- | --- |
+| `docker-relay` | Expose `//./pipe/docker_engine` as `/var/run/docker.sock`. |
+| `mysqld-relay` | Expose `//./pipe/MYSQL` as `/var/run/mysqld/mysqld.sock`. |
+| `serial-relay` | Reconnect a named pipe to a persistent PTY link. |
+| `vmserial-connect` | Look up a Hyper-V VM's configured COM pipe and attach the terminal directly. |
 
-## Connect to MySQL Server running as a Windows service
+Treat the scripts as examples: pipe names, socket paths, ownership, and exit
+semantics depend on the service being relayed.
 
-If you run MySQL Server as a Windows service, you can configure it to
-communicate through TCP, named pipes or shared memory. If you use named
-pipes, connecting to MySQL from WSL is very similar to connecting
-to Docker.
+## Forward the Windows SSH agent into WSL
 
-The `mysqld-relay` script is designed to be run in a `sudo` shell.
-Before creating the relay, it will try to configure your environment
-(if it has not been configured yet) by:
-
-* creating `/var/run/mysqld/`,
-* creating a `mysql` group, and
-* adding your user account to the `mysql` group.
-
-You can of course pull out just the npiperelay command if you don't
-need any of the above checks.
-
-Note that if you need to enter a password for sudo, the following
-command will fail because of the lack of password input:
+First ensure that the Windows `ssh-agent` service is running and that the keys
+you need have been added to it. Then add the following to `.bashrc` or an
+equivalent WSL shell startup file:
 
 ```bash
-$ sudo mysqld-relay &
-```
-
-In that case, you can run it like this:
-
-```bash
-user@machine:~$ sudo -s
-[sudo] password for user:
-root@machine:~# mysqld-relay &
-root@machine:~# exit
-user@machine:~$ _
-```
-
-Now you can use the Linux `mysql` command line client or any other
-Linux process that expects to talk to MySQL Server through
-`/var/run/mysqld/mysqld.sock`.
-
-## Connecting to a Hyper-V Linux VM's serial console
-
-If you have a Linux VM configured in Hyper-V, you may wish to use its serial
-port as a serial console. With npiperelay, this can be done fairly easily from
-the command line.
-
-Basic steps:
-
-1. Enable the serial port for your Linux VM.
-2. Configure your VM to run the console on the serial port.
-3. Run socat to relay between your terminal and npiperelay.
-
-### Enabling the serial port
-
-This is easiest to do from the command line, via the Hyper-V PowerShell cmdlets.
-You'll need to add your user to the Hyper-V Administrators group or run the
-command line elevated for this to work.
-
-If you have a VM named `foo` and you want to enable the console on COM1 (/dev/ttyS0), with a named pipe name of `foo_debug_pipe`:
-
-```bash
-$ powershell.exe Set-VMComPort foo 1 '\\.\pipe\foo_debug_pipe'
-```
-
-### Configuring your VM to run the console on the serial port
-
-Refer to your VM Linux distribution's instructions for enabling the serial console:
-
-* [Ubuntu](https://help.ubuntu.com/community/SerialConsoleHowto)
-* [Fedora](https://docs.fedoraproject.org/f26/system-administrators-guide/kernel-module-driver-configuration/Working_with_the_GRUB_2_Boot_Loader.html#sec-GRUB_2_over_a_Serial_Console])
-
-### Connecting to the serial port
-
-For this step, WSL must be running elevated or your Windows user must be in the
-Hyper-V Administrators group.
-
-#### Directly via socat
-
-The easiest approach is to use socat to connect directly. The `vmserial-connect` script does this and even looks up the pipe name from the VM name and COM port for you:
-
-```bash
-$ vmserial-connect foo 1
-<enter>
-Ubuntu 17.04 gigastarks-vm ttyS0
-
-gigastarks-vm login:
-```
-
-Press Ctrl-O to exit the connection and return to your shell.
-
-#### Via screen
-
-If you prefer to use a separate tool to connect to the device such as `screen`, then you must run a separate `socat` process to relay between the named pipe and a PTY. The `serial-relay` script does this
-for you with the right parameters; simply run:
-
-```bash
-$ serial-relay //./pipe/foo_debug_pipe $HOME/foo-pty & # Starts the relay
-$ screen $HOME/foo-pty                                 # Attaches to the serial terminal
-```
-
-See the `screen` documentation (`man screen`) for more details.
-
-## Debugging the kernel of a Hyper-V Linux VM
-
-Follow the same steps to enable the COM port for your VM, then run the serial
-relay as though you were going to run `screen` to connect to the serial console.
-
-Next, run gdb and connect to the serial port:
-
-```bash
-gdb ./vmlinux
-target remote /home/<myuser>/foo-pty
-```
-
-## Custom usage
-
-Take a look at the scripts for sample usage, or run `npiperelay.exe` without any parameters for parameter documentation.
-
-## Configure WSL
-
-To configure WSL, put the latest `npiperelay.exe` from the releases on a Windows-mounted filesystem and make it available in WSL's `PATH`. For example, place it at `/mnt/c/Users/<myuser>/go/bin/npiperelay.exe` and symlink that file into `/usr/local/bin` as shown above. Do not copy the executable itself into WSL's Linux filesystem. Then add the following to your `.bashrc` or equivalent:
-
-```bash
-# --- SSH agent forwarding via npiperelay (WSL / Windows) ---
-
-SSH_AUTH_SOCK="$HOME/.ssh/agent.sock"
-export SSH_AUTH_SOCK
-
-# Ensure ~/.ssh exists
+export SSH_AUTH_SOCK="$HOME/.ssh/agent.sock"
 mkdir -p "$HOME/.ssh"
 
-# Check if npiperelay is already running
-if ! pgrep -f "npiperelay.exe -ei -s //./pipe/openssh-ssh-agent" > /dev/null; then
-    # Remove stale socket if present
-    if [[ -S "$SSH_AUTH_SOCK" ]]; then
-        rm -f "$SSH_AUTH_SOCK"
-    fi
-
-    echo "Starting SSH agent relay..."
-
-    # Start socat + npiperelay in a new session
-    setsid socat \
-        UNIX-LISTEN:"$SSH_AUTH_SOCK",fork \
+if ! pgrep -u "$(id -u)" -f 'socat.*openssh-ssh-agent' >/dev/null; then
+    rm -f "$SSH_AUTH_SOCK"
+    nohup socat \
+        UNIX-LISTEN:"$SSH_AUTH_SOCK",fork,mode=600 \
         EXEC:"npiperelay.exe -ei -s //./pipe/openssh-ssh-agent",nofork \
-        >/dev/null 2>&1 &
+        >"$HOME/.ssh/agent-relay.log" 2>&1 &
 fi
 ```
 
-__⚠️ NOTE:__ Additionally, `socat` needs to be installed!
+Open a new WSL shell and confirm that the agent is reachable:
+
+```bash
+ssh-add -l
+```
+
+If the relay stopped but left a stale socket, remove
+`$HOME/.ssh/agent.sock` and start it again. The socket is created with mode
+`0600` so only its WSL owner can access the forwarded agent.
+
+## Connect to a Windows service through a Unix socket
+
+The general `socat` pattern is:
+
+```bash
+socat \
+    UNIX-LISTEN:/tmp/service.sock,fork,unlink-early,mode=600 \
+    EXEC:"npiperelay.exe -p -ep -s //./pipe/service",nofork
+```
+
+Choose the `npiperelay` EOF options required by the service's protocol. Also
+choose deliberate Unix socket ownership and permissions: anyone who can open
+the Unix socket gains the Windows access of the user running
+`npiperelay.exe`.
+
+### Docker Engine
+
+For current Docker Desktop installations, Docker's
+[built-in WSL 2 integration](https://docs.docker.com/desktop/features/wsl/)
+is usually the simpler choice. The included `docker-relay` remains useful when
+you specifically need to expose the Windows `docker_engine` pipe as a Unix
+socket.
+
+The script expects a `docker` group and must create `/var/run/docker.sock`:
+
+```bash
+sudo groupadd -f docker
+sudo usermod -aG docker "$USER"
+sudo docker-relay
+```
+
+Log out and back in after changing group membership, then test from another
+shell with `docker info`. Membership in the `docker` group grants powerful
+access to the Docker daemon; add only trusted users.
+
+### MySQL Server
+
+Configure MySQL Server on Windows to accept named-pipe connections before
+starting the relay. The included script expects the default pipe name
+`//./pipe/MYSQL`.
+
+Run it through `sudo` in the foreground:
+
+```bash
+sudo mysqld-relay
+```
+
+On first use, the script creates `/var/run/mysqld`, creates the WSL `mysql`
+group if necessary, and adds the invoking user to that group. Log out and back
+in if it reports a group-membership change. Linux clients can then connect to
+`/var/run/mysqld/mysqld.sock`.
+
+## Connect to a Hyper-V serial port
+
+Configure a Hyper-V VM's COM port from an elevated PowerShell session. For a
+VM named `foo`, COM1, and a pipe named `foo_debug_pipe`:
+
+```powershell
+Set-VMComPort -VMName "foo" -Number 1 -Path "\\.\pipe\foo_debug_pipe"
+```
+
+See Microsoft's [`Set-VMComPort` reference](https://learn.microsoft.com/en-us/powershell/module/hyper-v/set-vmcomport)
+for other configuration forms.
+
+The guest must also be configured to use the corresponding serial device
+(typically `/dev/ttyS0` for COM1) as a console or debug port.
+
+### Attach the current terminal
+
+`vmserial-connect` queries Hyper-V for the configured pipe and connects the
+terminal in raw mode:
+
+```bash
+vmserial-connect foo 1
+```
+
+Press Ctrl-O to disconnect.
+
+The Windows user running `npiperelay.exe` must have permission to manage the
+VM, usually through the Hyper-V Administrators group or an elevated WSL
+session.
+
+### Create a PTY for screen or gdb
+
+Use `serial-relay` when another Linux program needs a device-like path:
+
+```bash
+serial-relay //./pipe/foo_debug_pipe "$HOME/foo-pty" &
+screen "$HOME/foo-pty"
+```
+
+For kernel debugging, connect GDB to the same PTY:
+
+```gdb
+file ./vmlinux
+target remote /home/<wsl-user>/foo-pty
+```
+
+## Troubleshooting
+
+- **`Access is denied`:** the Windows user running `npiperelay.exe` cannot
+  open the pipe. Adjust the service's pipe permissions, add the user to the
+  appropriate Windows group, or start WSL elevated when appropriate.
+- **`The system cannot find the file specified`:** confirm the Windows service
+  is running and the pipe name is correct. Add `-p` when the pipe may appear
+  later.
+- **The executable does not start from WSL:** include the `.exe` suffix, check
+  that WSL interoperability is enabled, and try a path on a mounted Windows
+  drive such as `/mnt/c`.
+- **A Unix socket already exists:** stop any old relay process and remove the
+  stale socket before restarting `socat`.
+- **The relay remains open after one direction finishes:** select `-ep` or
+  `-ei` according to which EOF should terminate the connection.
+- **The pipe connects but the protocol stalls:** verify whether the server
+  expects the zero-length message sent by `-s`; it is protocol-specific.
+
+## Development
+
+Platform-independent relay and path tests run on any supported Go host:
+
+```bash
+go test -race ./...
+```
+
+Vet and cross-compile the Windows command from Linux, macOS, or WSL:
+
+```bash
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=windows GOARCH=amd64 go build -o npiperelay.exe .
+```
+
+The Windows CI job also exercises named-pipe integration tests. When module
+dependencies change, update both module metadata and the checked-in vendor
+directory:
+
+```bash
+go mod tidy
+go mod vendor
+```
+
+## License
+
+`npiperelay` is available under the [MIT License](LICENSE).

@@ -1,4 +1,4 @@
-module github.com/jstarks/npiperelay
+module github.com/kiliant/npiperelay
 
 go 1.24.0
 

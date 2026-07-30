@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -18,16 +19,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const cERROR_PIPE_NOT_CONNECTED syscall.Errno = 233
+// errorPipeNotConnected is the Windows error returned when the server end of
+// a connected pipe is no longer available. x/sys/windows does not currently
+// expose a symbolic constant for it.
+const errorPipeNotConnected syscall.Errno = 233
 
 var (
-	poll            = flag.Bool("p", false, "poll until the named pipe exists")
-	closeWrite      = flag.Bool("s", false, "send a 0-byte message to the pipe after EOF on stdin")
-	closeOnEOF      = flag.Bool("ep", false, "terminate on EOF reading from the pipe, even if there is more data to write")
-	closeOnStdinEOF = flag.Bool("ei", false, "terminate on EOF reading from stdin, even if there is more data to write")
-	verbose         = flag.Bool("v", false, "verbose output on stderr")
+	poll            = flag.Bool("p", false, "wait until a missing or busy pipe becomes available")
+	closeWrite      = flag.Bool("s", false, "send a zero-length message after standard input reaches EOF")
+	closeOnEOF      = flag.Bool("ep", false, "exit when pipe output reaches EOF without waiting for standard input")
+	closeOnStdinEOF = flag.Bool("ei", false, "exit when standard input reaches EOF without waiting for pipe output")
+	verbose         = flag.Bool("v", false, "log connection and relay lifecycle events to standard error")
 )
 
+// dialPipe opens path as a local Windows named pipe. When poll is true, it
+// retries while the pipe is missing or busy until it connects or ctx is done.
 func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, error) {
 	path, err := normalizePipePath(path)
 	if err != nil {
@@ -81,12 +87,27 @@ func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, 
 	}
 }
 
+// isPipeClosed reports whether err means the server end of a pipe has closed.
 func isPipeClosed(err error) bool {
 	return errors.Is(err, windows.ERROR_BROKEN_PIPE) ||
-		errors.Is(err, cERROR_PIPE_NOT_CONNECTED)
+		errors.Is(err, errorPipeNotConnected)
 }
 
+// usage prints command syntax and the accepted named-pipe path forms.
+func usage() {
+	output := flag.CommandLine.Output()
+	fmt.Fprintf(output, "Usage: %s [options] PIPE\n\n", filepath.Base(os.Args[0]))
+	fmt.Fprintln(output, "Relay standard input and output to a local Windows named pipe.")
+	fmt.Fprintln(output, `PIPE must start with //./pipe/ or \\.\pipe\`)
+	fmt.Fprintln(output)
+	fmt.Fprintln(output, "Options:")
+	flag.PrintDefaults()
+}
+
+// run parses the command line, connects to the requested pipe, and relays data
+// until both streams finish, an early-exit option applies, or a signal arrives.
 func run() error {
+	flag.Usage = usage
 	flag.Parse()
 	args := flag.Args()
 	if len(args) != 1 {

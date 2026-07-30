@@ -8,14 +8,16 @@ import (
 	"log"
 )
 
+// relayOptions controls how EOF and connection-closure events end a relay.
 type relayOptions struct {
-	closeWrite         bool
-	closeOnEOF         bool
-	closeOnStdinEOF    bool
-	verbose            bool
-	isConnectionClosed func(error) bool
+	closeWrite         bool             // Send a zero-length message after stdin reaches EOF.
+	closeOnEOF         bool             // Return as soon as pipe output reaches EOF.
+	closeOnStdinEOF    bool             // Return as soon as stdin reaches EOF.
+	verbose            bool             // Log relay lifecycle events.
+	isConnectionClosed func(error) bool // Classify connection-closure errors as a normal shutdown.
 }
 
+// connectionClosed applies the platform-specific pipe-closure classifier.
 func (o relayOptions) connectionClosed(err error) bool {
 	return err != nil && o.isConnectionClosed != nil && o.isConnectionClosed(err)
 }
@@ -134,6 +136,8 @@ func relay(ctx context.Context, conn io.ReadWriter, stdin io.Reader, stdout io.W
 	}
 }
 
+// monitorPipe waits for a physical pipe closure after its logical output has
+// reached EOF. Reads use a real buffer to avoid a zero-byte busy loop.
 func monitorPipe(conn io.Reader) error {
 	buf := make([]byte, 32*1024)
 	for {

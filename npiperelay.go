@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -9,12 +11,10 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
-	"sync"
 	"syscall"
 	"time"
 
+	winio "github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 )
 
@@ -28,207 +28,111 @@ var (
 	verbose         = flag.Bool("v", false, "verbose output on stderr")
 )
 
-func validatePipePath(p string) error {
-	// Normalize path separators
-	p = filepath.ToSlash(p)
-
-	// Check for valid pipe path pattern on normalized path
-	if !strings.HasPrefix(p, `//./pipe/`) {
-		return fmt.Errorf("invalid pipe path: must start with //./pipe/")
-	}
-
-	// Check for path traversal attempts
-	if strings.Contains(p, "..") {
-		return fmt.Errorf("invalid pipe path: contains path traversal")
-	}
-
-	// Check for null bytes
-	if strings.Contains(p, "\x00") {
-		return fmt.Errorf("invalid pipe path: contains null byte")
-	}
-
-	return nil
-}
-
-func dialPipe(p string, poll bool) (*overlappedFile, error) {
-	if err := validatePipePath(p); err != nil {
-		return nil, err
-	}
-
-	p16, err := windows.UTF16FromString(p)
+func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, error) {
+	path, err := normalizePipePath(path)
 	if err != nil {
 		return nil, err
 	}
+
+	path16, err := windows.UTF16FromString(path)
+	if err != nil {
+		return nil, err
+	}
+
 	for {
-		h, err := windows.CreateFile(&p16[0], windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+
+		handle, err := windows.CreateFile(
+			&path16[0],
+			windows.GENERIC_READ|windows.GENERIC_WRITE,
+			0,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS,
+			0,
+		)
 		if err == nil {
-			return newOverlappedFile(h), nil
+			conn, err := winio.NewOpenFile(handle)
+			if err != nil {
+				_ = windows.Close(handle)
+				return nil, fmt.Errorf("initialize asynchronous pipe I/O: %w", err)
+			}
+			return conn, nil
 		}
-		if poll && os.IsNotExist(err) {
-			time.Sleep(200 * time.Millisecond)
-			continue
+
+		retryable := os.IsNotExist(err) || errors.Is(err, windows.ERROR_PIPE_BUSY)
+		if !poll || !retryable {
+			return nil, &os.PathError{Path: path, Op: "open", Err: err}
 		}
-		return nil, &os.PathError{Path: p, Op: "open", Err: err}
+
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 
-func underlyingError(err error) error {
-	if serr, ok := err.(*os.SyscallError); ok {
-		return serr.Err
-	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
-		return pathErr.Err
-	}
-	return err
+func isPipeClosed(err error) bool {
+	return errors.Is(err, windows.ERROR_BROKEN_PIPE) ||
+		errors.Is(err, cERROR_PIPE_NOT_CONNECTED)
 }
 
-func main() {
+func run() error {
 	flag.Parse()
 	args := flag.Args()
 	if len(args) != 1 {
 		flag.Usage()
-		os.Exit(1)
+		return fmt.Errorf("expected exactly one named pipe path")
 	}
 
-	// Setup context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Handle signals for graceful shutdown
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		if *verbose {
-			log.Println("received interrupt signal, shutting down")
-		}
-		cancel()
-	}()
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 
 	if *verbose {
 		log.Println("connecting to", args[0])
 	}
 
-	conn, err := dialPipe(args[0], *poll)
+	conn, err := dialPipe(ctx, args[0], *poll)
 	if err != nil {
-		log.Fatalln(err)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
 	}
-	defer conn.Close()
 
 	if *verbose {
 		log.Println("connected")
 	}
 
-	var wg sync.WaitGroup
-	errCh := make(chan error, 2)
+	relayErr := relay(ctx, conn, os.Stdin, os.Stdout, relayOptions{
+		closeWrite:         *closeWrite,
+		closeOnEOF:         *closeOnEOF,
+		closeOnStdinEOF:    *closeOnStdinEOF,
+		verbose:            *verbose,
+		isConnectionClosed: isPipeClosed,
+	})
+	closeErr := conn.Close()
+	if relayErr != nil {
+		return relayErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close pipe failed: %w", closeErr)
+	}
+	return nil
+}
 
-	// Copy from stdin to pipe
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, err := io.Copy(conn, os.Stdin)
-		if err != nil && ctx.Err() == nil {
-			errCh <- fmt.Errorf("copy from stdin to pipe failed: %w", err)
-			cancel()
-			return
-		}
-
-		if *verbose {
-			log.Println("copy from stdin to pipe finished")
-		}
-
-		if *closeOnStdinEOF {
-			cancel()
-			return
-		}
-
-		if *closeWrite {
-			// A zero-byte write on a message pipe indicates that no more data is coming
-			conn.Write(nil)
-		}
-		os.Stdin.Close()
-	}()
-
-	// Copy from pipe to stdout
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, err := io.Copy(os.Stdout, conn)
-
-		if underlyingError(err) == windows.ERROR_BROKEN_PIPE ||
-			underlyingError(err) == cERROR_PIPE_NOT_CONNECTED {
-			if *verbose {
-				log.Println("copy from pipe to stdout finished: pipe closed")
-			}
-			cancel()
-			return
-		}
-
-		if err != nil && ctx.Err() == nil {
-			errCh <- fmt.Errorf("copy from pipe to stdout failed: %w", err)
-			cancel()
-			return
-		}
-
-		if *verbose {
-			log.Println("copy from pipe to stdout finished")
-		}
-
-		if !*closeOnEOF {
-			os.Stdout.Close()
-
-			// Keep reading until we get ERROR_BROKEN_PIPE or context is cancelled
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-
-				_, err := conn.Read(nil)
-				if underlyingError(err) == windows.ERROR_BROKEN_PIPE {
-					if *verbose {
-						log.Println("pipe closed")
-					}
-					cancel()
-					return
-				} else if err != nil {
-					errCh <- fmt.Errorf("pipe error: %w", err)
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-
-	// Wait for completion
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	for {
-		select {
-		case <-done:
-			// Normal completion; check for any pending error
-			select {
-			case err := <-errCh:
-				log.Fatalln(err)
-			default:
-			}
-			return
-		case err := <-errCh:
-			log.Fatalln(err)
-		case <-ctx.Done():
-			// Context cancelled; check if an error was reported
-			select {
-			case err := <-errCh:
-				log.Fatalln(err)
-			default:
-			}
-			return
-		}
+func main() {
+	if err := run(); err != nil {
+		log.Println(err)
+		os.Exit(1)
 	}
 }

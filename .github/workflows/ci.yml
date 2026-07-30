@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Test platform-independent code
+        run: go test -race ./...
+
+      - name: Vet Windows code
+        run: go vet ./...
+        env:
+          GOOS: windows
+          GOARCH: amd64
+
+      - name: Cross-compile Windows binaries
+        run: |
+          for arch in 386 amd64 arm64; do
+            GOOS=windows GOARCH="$arch" go build -o "/tmp/npiperelay-$arch.exe" .
+          done
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Test Windows code
+        run: go test ./...

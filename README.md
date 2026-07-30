@@ -15,25 +15,26 @@ Let me know on Twitter ([@gigastarks](https://twitter.com/gigastarks)) if you co
 
 # Installation
 
-Binaries for npiperelay are not currently available. You have to build from source. With Go, this is not too difficult.
+Download a Windows binary from the [GitHub releases](https://github.com/jstarks/npiperelay/releases), or build it from source. The executable must live on a Windows-mounted filesystem so that Windows can run it from WSL.
 
 Basic steps:
 
-1. Install Go.
-2. Download and build the Windows binary and add it to your path.
+1. Download a release, or install Go and build the Windows binary.
+2. Put `npiperelay.exe` on a Windows-mounted filesystem and add it to your path.
 3. Install socat.
 
 ## Installing Go
 
-To build the binary, you will need a version of [Go](https://golang.org). You can use a Windows build of Go or, as outlined here, you can use a Linux build and cross-compile the Windows binary directly from WSL.
+To build the binary, you will need Go 1.24 or newer. You can use a Windows build of Go or, as outlined here, a Linux build that cross-compiles the Windows binary directly from WSL.
 
 ## Building npiperelay.exe
 
-Once you have Go installed (and your GOPATH configured), you need to download and install the tool. This is a little tricky because we are building the tool for Windows from WSL:
+Clone the repository and cross-compile it from WSL:
 
 ```bash
-$ go get -d github.com/jstarks/npiperelay
-$ GOOS=windows go build -o /mnt/c/Users/<myuser>/go/bin/npiperelay.exe github.com/jstarks/npiperelay
+$ git clone https://github.com/jstarks/npiperelay.git
+$ cd npiperelay
+$ GOOS=windows GOARCH=amd64 go build -o /mnt/c/Users/<myuser>/go/bin/npiperelay.exe .
 ```
 
 In this example, we have put the binary in `/mnt/c/Users/<myuser>/go/bin`. We then need to make sure that this directory is available in the WSL path. This can be achieved either by adding C:\Users\<myuser>\go\bin to the Win32 path and restarting WSL, or by just adding the path directly in WSL via the command line or in our `.bash_profile` or `.bashrc`.
@@ -59,7 +60,7 @@ or the equivalent.
 
 # Usage
 
-The examples below assume you have copied the contents of the `scripts` directory (from `$HOME/go/src/github.com/jstarks/npiperelay/scripts`) into your PATH somewhere. These scripts are just examples and can be modified to suit your needs.
+The examples below assume you have copied the contents of the repository's `scripts` directory into your PATH somewhere. These scripts are just examples and can be modified to suit your needs.
 
 ## Connecting to Docker from WSL
 
@@ -70,7 +71,7 @@ Basic steps:
 1. Start the Docker relay.
 2. Use the `docker` CLI as usual.
 
-### Staring the Docker relay
+### Starting the Docker relay
 
 For this to work, you will need to be running in an elevated WSL session, or you will need to configure Docker to allow your Windows user access without elevating.
 
@@ -225,7 +226,7 @@ Take a look at the scripts for sample usage, or run `npiperelay.exe` without any
 
 ## Configure WSL
 
-To configure WSL, install the latest `npiperelay.exe` from releases to __/usr/local/bin/__ and add the following to your .bashrc etc.:
+To configure WSL, put the latest `npiperelay.exe` from the releases on a Windows-mounted filesystem and make it available in WSL's `PATH`. For example, place it at `/mnt/c/Users/<myuser>/go/bin/npiperelay.exe` and symlink that file into `/usr/local/bin` as shown above. Do not copy the executable itself into WSL's Linux filesystem. Then add the following to your `.bashrc` or equivalent:
 
 ```bash
 # --- SSH agent forwarding via npiperelay (WSL / Windows) ---

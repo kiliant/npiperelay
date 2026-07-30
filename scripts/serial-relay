@@ -1,5 +1,25 @@
 #!/bin/sh
 
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: serial-relay PIPE PTY-LINK" >&2
+  exit 2
+fi
+
 pipe="$1"
 link="$2"
-exec socat PTY,link="$link" SYSTEM:"while npiperelay.exe -p -ei $pipe; do true; done"
+
+case "$link" in
+  *,*)
+    echo "serial-relay: PTY link must not contain a comma" >&2
+    exit 2
+    ;;
+esac
+
+# Pass the pipe name through the environment rather than interpolating it into
+# the SYSTEM shell program. Named pipe names can legally contain shell syntax.
+NPIPERELAY_PIPE=$pipe
+export NPIPERELAY_PIPE
+
+exec socat "PTY,link=$link" 'SYSTEM:while npiperelay.exe -p -ei "$NPIPERELAY_PIPE"; do :; done'

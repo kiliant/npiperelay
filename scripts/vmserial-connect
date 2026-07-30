@@ -1,7 +1,36 @@
 #!/bin/sh
 
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: vmserial-connect VM-NAME COM-PORT" >&2
+  exit 2
+fi
+
 name="$1"
 comport="$2"
-pipe=$(powershell.exe \(Get-VMComPort -VMName "$name" -Number "$comport"\).Path | tr '\\' / | tr -d '\r')
 
-exec socat EXEC:"npiperelay.exe -ei $pipe" STDIO,rawer,escape=0xf
+case "$comport" in
+  1|2) ;;
+  *)
+    echo "vmserial-connect: COM-PORT must be 1 or 2" >&2
+    exit 2
+    ;;
+esac
+
+pipe=$(
+  powershell.exe -NoProfile -NonInteractive -Command \
+    '$ErrorActionPreference = "Stop"; (Get-VMComPort -VMName $args[0] -Number ([int]$args[1])).Path' \
+    "$name" "$comport"
+) || exit 1
+pipe=$(printf '%s' "$pipe" | tr '\\' / | tr -d '\r')
+
+if [ -z "$pipe" ]; then
+  echo "vmserial-connect: VM has no pipe configured for COM$comport" >&2
+  exit 1
+fi
+
+NPIPERELAY_PIPE=$pipe
+export NPIPERELAY_PIPE
+
+exec socat 'SYSTEM:exec npiperelay.exe -ei "$NPIPERELAY_PIPE"' STDIO,rawer,escape=0xf

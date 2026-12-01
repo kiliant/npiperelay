@@ -13,6 +13,7 @@ import (
 	"time"
 
 	winio "github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 func TestDialPipePollingHonorsContext(t *testing.T) {
@@ -32,6 +33,74 @@ func TestDialPipePollingHonorsContext(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("dialPipe() took %v to observe cancellation", elapsed)
 	}
+}
+
+func TestDialPipeBusyWithoutPolling(t *testing.T) {
+	path := fmt.Sprintf(`\\.\pipe\npiperelay-busy-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	// The pipe exists, but go-winio only makes an instance available when Accept is called.
+	listener, err := winio.ListenPipe(path, nil)
+	if err != nil {
+		t.Fatalf("ListenPipe() error = %v", err)
+	}
+	defer listener.Close()
+
+	t.Run("honors context deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		conn, err := dialPipe(ctx, path, false)
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("dialPipe() unexpectedly connected")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("dialPipe() error = %v, want context deadline exceeded", err)
+		}
+	})
+
+	t.Run("reports a persistently busy pipe", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		started := time.Now()
+		conn, err := dialPipe(ctx, path, false)
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("dialPipe() unexpectedly connected")
+		}
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			t.Fatalf("dialPipe() error = %v, want ERROR_PIPE_BUSY", err)
+		}
+		if elapsed := time.Since(started); elapsed < busyPipeTimeout {
+			t.Fatalf("dialPipe() reported ERROR_PIPE_BUSY after only %v", elapsed)
+		}
+	})
+
+	t.Run("connects when an instance becomes available", func(t *testing.T) {
+		accepted := make(chan error, 1)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			server, err := listener.Accept()
+			if err == nil {
+				defer server.Close()
+			}
+			accepted <- err
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		client, err := dialPipe(ctx, path, false)
+		if err != nil {
+			t.Fatalf("dialPipe() error = %v", err)
+		}
+		defer client.Close()
+		select {
+		case err := <-accepted:
+			if err != nil {
+				t.Fatalf("Accept() error = %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("Accept() timed out: %v", ctx.Err())
+		}
+	})
 }
 
 func TestDialPipeTransfersDataAndEOFMarker(t *testing.T) {

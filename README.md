@@ -94,6 +94,10 @@ Remote named pipes are not supported.
 | `-ei` | Exit when standard input reaches EOF instead of waiting for more pipe output. |
 | `-v` | Log connection and relay lifecycle events to standard error. |
 
+By default, the relay retries a busy pipe for up to two seconds and reports a
+missing pipe immediately. With `-p`, it keeps retrying both until it connects or
+is interrupted.
+
 Without `-ep` or `-ei`, the relay preserves both directions independently and
 waits until both have finished or the pipe closes. Press Ctrl-C to cancel a
 foreground relay. Use `-v` first when diagnosing a connection problem.

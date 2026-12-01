@@ -24,6 +24,8 @@ import (
 // expose a symbolic constant for it.
 const errorPipeNotConnected syscall.Errno = 233
 
+const busyPipeTimeout = 2 * time.Second
+
 var (
 	poll            = flag.Bool("p", false, "wait until a missing or busy pipe becomes available")
 	closeWrite      = flag.Bool("s", false, "send a zero-length message after standard input reaches EOF")
@@ -32,8 +34,8 @@ var (
 	verbose         = flag.Bool("v", false, "log connection and relay lifecycle events to standard error")
 )
 
-// dialPipe opens path as a local Windows named pipe. When poll is true, it
-// retries while the pipe is missing or busy until it connects or ctx is done.
+// dialPipe opens a local Windows named pipe and retries a busy pipe for up to
+// busyPipeTimeout. With poll, it retries missing and busy pipes until ctx is done.
 func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, error) {
 	path, err := normalizePipePath(path)
 	if err != nil {
@@ -45,6 +47,7 @@ func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, 
 		return nil, err
 	}
 
+	var busyDeadline time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -70,17 +73,30 @@ func dialPipe(ctx context.Context, path string, poll bool) (io.ReadWriteCloser, 
 			return conn, nil
 		}
 
-		retryable := os.IsNotExist(err) || errors.Is(err, windows.ERROR_PIPE_BUSY)
-		if !poll || !retryable {
+		var delay time.Duration
+		switch {
+		case errors.Is(err, windows.ERROR_PIPE_BUSY):
+			delay = 10 * time.Millisecond
+			if !poll {
+				if busyDeadline.IsZero() {
+					busyDeadline = time.Now().Add(busyPipeTimeout)
+				}
+				remaining := time.Until(busyDeadline)
+				if remaining <= 0 {
+					return nil, &os.PathError{Path: path, Op: "open", Err: err}
+				}
+				delay = min(delay, remaining)
+			}
+		case poll && os.IsNotExist(err):
+			delay = 200 * time.Millisecond
+		default:
 			return nil, &os.PathError{Path: path, Op: "open", Err: err}
 		}
 
-		timer := time.NewTimer(200 * time.Millisecond)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -99,6 +115,7 @@ func usage() {
 	fmt.Fprintf(output, "Usage: %s [options] PIPE\n\n", filepath.Base(os.Args[0]))
 	fmt.Fprintln(output, "Relay standard input and output to a local Windows named pipe.")
 	fmt.Fprintln(output, `PIPE must start with //./pipe/ or \\.\pipe\`)
+	fmt.Fprintf(output, "Retries a busy pipe for up to %s by default.\n", busyPipeTimeout)
 	fmt.Fprintln(output)
 	fmt.Fprintln(output, "Options:")
 	flag.PrintDefaults()
